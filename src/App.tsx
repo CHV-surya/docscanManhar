@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { CameraView, type ScannerMode } from './components/scanner/CameraView';
 import { ModeSelectModal } from './components/scanner/ModeSelectModal';
 import { FileUploader } from './components/scanner/FileUploader';
@@ -8,6 +8,7 @@ import { StatsOverview } from './components/dashboard/StatsOverview';
 import { EnhancedDocumentGallery } from './components/dashboard/EnhancedDocumentGallery';
 import { DocumentDetailModal } from './components/document/DocumentDetailModal';
 import { DocumentEditForm } from './components/document/DocumentEditForm';
+import { UploadNotificationBanner, type FailedUploadItem } from './components/notifications/UploadNotificationBanner';
 import {
   loadAllDocuments,
   saveDocument,
@@ -17,10 +18,42 @@ import {
   addSavedDocumentName
 } from './services/storageService';
 import { getFolders } from './services/folderService';
-import { uploadImageToSupabase } from './services/supabaseClient';
+import { uploadImageToNeonStorage, deleteImageFromNeonStorage } from './services/neonApi';
 import type { DocumentRecord, DashboardStats } from './types/document';
 import { Camera, ShieldCheck, Settings, Menu, RefreshCw, Lock, Zap, Edit3, AlertTriangle } from 'lucide-react';
 import confetti from 'canvas-confetti';
+
+const generateDocumentId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
+const playUploadErrorSound = () => {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(320, ctx.currentTime);
+    osc.frequency.setValueAtTime(220, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.14, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.29);
+  } catch {
+    // Ignore if audio context is blocked
+  }
+};
 
 function App() {
   const [isLocked, setIsLocked] = useState(true);
@@ -45,10 +78,42 @@ function App() {
   const [editingDoc, setEditingDoc] = useState<DocumentRecord | null>(null);
 
   const [isSavingScan, setIsSavingScan] = useState(false);
+  const activeUploadsRef = useRef(0);
+  const [failedUploads, setFailedUploads] = useState<FailedUploadItem[]>([]);
+  const failedUploadsRef = useRef<FailedUploadItem[]>([]);
+  const [uploadSuccessNotice, setUploadSuccessNotice] = useState<string | null>(null);
+  const successNoticeTimeoutRef = useRef<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
 
-  // Load documents directly from Supabase Cloud Database (No localStorage used!)
+  useEffect(() => {
+    failedUploadsRef.current = failedUploads;
+  }, [failedUploads]);
+
+  // Warn before leaving page if uploads are in flight or failed photos await re-upload
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (activeUploadsRef.current > 0 || failedUploadsRef.current.length > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
+
+  const showUploadSuccessNotice = useCallback((msg: string) => {
+    if (successNoticeTimeoutRef.current !== null) {
+      window.clearTimeout(successNoticeTimeoutRef.current);
+    }
+    setUploadSuccessNotice(msg);
+    successNoticeTimeoutRef.current = window.setTimeout(() => {
+      setUploadSuccessNotice(null);
+      successNoticeTimeoutRef.current = null;
+    }, 4000);
+  }, []);
+
+  // Load documents directly from NeonDB Cloud Database (No localStorage used!)
   const refreshData = useCallback(async () => {
     setIsRefreshing(true);
     setDbError(null);
@@ -63,8 +128,8 @@ function App() {
         pendingCount: 0
       });
     } catch (e: any) {
-      console.error("Failed to load documents from Supabase:", e);
-      setDbError(e.message || "Failed to load documents from Supabase. Check your Supabase settings.");
+      console.error("Failed to load documents from NeonDB:", e);
+      setDbError(e.message || "Failed to load documents from NeonDB. Check your server environment variables.");
     } finally {
       setIsRefreshing(false);
     }
@@ -96,15 +161,24 @@ function App() {
   };
 
   // Direct save to Supabase Database & Storage ONLY (No localStorage!)
-  const handleSaveCapturedSnapshot = async (file: File, title: string, mode: ScannerMode, folder?: string): Promise<boolean> => {
+  const handleSaveCapturedSnapshot = async (
+    file: File,
+    title: string,
+    mode: ScannerMode,
+    folder?: string,
+    options?: { queueOnFailure?: boolean }
+  ): Promise<boolean> => {
+    const shouldQueueOnFailure = options?.queueOnFailure !== false;
+    activeUploadsRef.current += 1;
     setIsSavingScan(true);
+    let uploadedUrl = '';
     try {
-      // 1. Upload image DIRECTLY to Supabase Storage bucket 'scans'
-      const uploadedUrl = await uploadImageToSupabase(file);
+      // 1. Upload image DIRECTLY to Neon Object Storage bucket 'scans' (via presigned PUT + retries)
+      uploadedUrl = await uploadImageToNeonStorage(file);
 
-      // 2. Build Document Record with the Supabase public storage URL
+      // 2. Build Document Record with the Neon Object Storage public URL
       const newDoc: DocumentRecord = {
-        id: crypto.randomUUID(),
+        id: generateDocumentId(),
         title: title,
         document_date: new Date().toISOString().split('T')[0],
         image_url: uploadedUrl,
@@ -119,7 +193,7 @@ function App() {
         synced_to_supabase: true
       };
 
-      // 3. Save DIRECTLY to Supabase Table 'inventory_scans'
+      // 3. Save DIRECTLY to NeonDB Table 'inventory_scans' (with automatic retries)
       await saveDocument(newDoc);
 
       // 4. Update UI State in Real Time
@@ -134,42 +208,126 @@ function App() {
       return true;
 
     } catch (err: any) {
-      console.error("Supabase Save Error:", err);
-      const isRls = err.message?.toLowerCase().includes('row-level security') || 
-                    err.message?.toLowerCase().includes('policy');
-      if (isRls) {
-        alert(
-          "⚠️ Supabase Storage Permission Error (RLS Policy)!\n\n" +
-          "Your Supabase 'scans' storage bucket does not have upload permissions enabled.\n\n" +
-          "Solution:\n1. Copy the 'Supabase SQL Setup Script' from Settings.\n2. Open 'SQL Editor' in your Supabase dashboard and click RUN."
-        );
-        setShowConfig(true);
-      } else {
-        alert(`Supabase Error: ${err.message || 'Failed to save photo to Supabase. Check your Supabase URL & Key in Settings.'}`);
+      // Roll back uploaded storage image if DB insert failed so no orphan file is left behind
+      if (uploadedUrl) {
+        await deleteImageFromNeonStorage(uploadedUrl);
+      }
+
+      console.error("NeonDB Save Error:", err);
+      playUploadErrorSound();
+
+      const errorMessage = err?.message || 'Failed to upload photo to NeonDB.';
+
+      if (shouldQueueOnFailure) {
+        const failedItem: FailedUploadItem = {
+          id: generateDocumentId(),
+          file,
+          previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : '',
+          title,
+          mode,
+          folder,
+          errorMessage,
+          failedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          isRetrying: false
+        };
+        setFailedUploads(prev => [failedItem, ...prev]);
+
+        // Also notify via OS Notification API if permission was already granted
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          try {
+            new Notification('DocuScan: Photo Upload Failed', {
+              body: `"${title}" could not be uploaded. Open DocuScan to re-upload it.`
+            });
+          } catch {}
+        }
       }
       return false;
     } finally {
-      setIsSavingScan(false);
+      activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+      setIsSavingScan(activeUploadsRef.current > 0);
     }
+  };
+
+  // Re-upload a single failed photo from the notification queue
+  const handleRetryFailedUpload = async (failedId: string) => {
+    const item = failedUploadsRef.current.find(f => f.id === failedId);
+    if (!item || item.isRetrying) return;
+
+    setFailedUploads(prev =>
+      prev.map(f => (f.id === failedId ? { ...f, isRetrying: true } : f))
+    );
+
+    const saved = await handleSaveCapturedSnapshot(
+      item.file,
+      item.title,
+      item.mode,
+      item.folder,
+      { queueOnFailure: false }
+    );
+
+    if (saved) {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      setFailedUploads(prev => prev.filter(f => f.id !== failedId));
+      showUploadSuccessNotice(`"${item.title}" re-uploaded and saved!`);
+    } else {
+      setFailedUploads(prev =>
+        prev.map(f =>
+          f.id === failedId
+            ? {
+                ...f,
+                isRetrying: false,
+                failedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+              }
+            : f
+        )
+      );
+    }
+  };
+
+  // Re-upload all failed photos in sequence
+  const handleRetryAllFailedUploads = async () => {
+    const idsToRetry = failedUploadsRef.current
+      .filter(f => !f.isRetrying)
+      .map(f => f.id);
+    for (const id of idsToRetry) {
+      await handleRetryFailedUpload(id);
+    }
+  };
+
+  // Dismiss a failed upload notification and free its blob URL
+  const handleDismissFailedUpload = (failedId: string) => {
+    const item = failedUploadsRef.current.find(f => f.id === failedId);
+    if (item?.isRetrying) return;
+    if (item?.previewUrl) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+    setFailedUploads(prev => prev.filter(f => f.id !== failedId));
   };
 
   // Close Camera and refresh dashboard directly from Supabase
   const handleCloseCamera = () => {
+    if (activeUploadsRef.current > 0) {
+      return;
+    }
     setShowCamera(false);
     refreshData();
   };
 
-  // Quick file drop upload directly to Supabase
+  // Quick file drop upload directly to NeonDB
   const handleProcessDroppedFile = async (file: File) => {
     const defaultTitle = `Uploaded Document - ${file.name.replace(/\.[^/.]+$/, "")}`;
-    const userTitle = window.prompt("Enter document title for Supabase:", defaultTitle);
+    const userTitle = window.prompt("Enter document title for NeonDB:", defaultTitle);
     if (userTitle === null) return; // User cancelled
-    
-    await handleSaveCapturedSnapshot(file, userTitle.trim() || defaultTitle, 'manual');
-    confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
+
+    const saved = await handleSaveCapturedSnapshot(file, userTitle.trim() || defaultTitle, 'manual');
+    if (saved) {
+      confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
+    }
   };
 
-  // Delete directly from Supabase
+  // Delete directly from NeonDB
   const handleDelete = async (id: string, imageUrl?: string) => {
     try {
       await deleteDocument(id, imageUrl);
@@ -181,11 +339,11 @@ function App() {
       if (viewingDoc?.id === id) setViewingDoc(null);
       if (editingDoc?.id === id) setEditingDoc(null);
     } catch (err: any) {
-      alert(`Failed to delete scan from Supabase: ${err.message}`);
+      alert(`Failed to delete scan from NeonDB: ${err.message}`);
     }
   };
 
-  // Update/Rename directly in Supabase
+  // Update/Rename directly in NeonDB
   const handleSaveEdit = async (updatedDoc: DocumentRecord) => {
     try {
       await updateDocument(updatedDoc);
@@ -194,7 +352,7 @@ function App() {
         setViewingDoc(updatedDoc);
       }
     } catch (err: any) {
-      alert(`Failed to update document in Supabase: ${err.message}`);
+      alert(`Failed to update document in NeonDB: ${err.message}`);
     }
   };
 
@@ -270,7 +428,7 @@ function App() {
           <div>
             <h1 style={{ margin: '0 0 0.5rem 0', fontSize: '2rem' }}>Dashboard Overview</h1>
             <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-              100% Supabase Cloud Database & Storage (No Local Storage) • Direct Cloud Capture
+              100% NeonDB PostgreSQL & Neon Object Storage (No Local Storage) • Direct Cloud Capture
             </p>
           </div>
           <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
@@ -279,7 +437,7 @@ function App() {
               disabled={isRefreshing}
               className="btn btn-secondary"
               style={{ padding: '0.65rem 1rem' }}
-              title="Refresh Supabase records"
+              title="Refresh NeonDB records"
             >
               <RefreshCw size={18} className={isRefreshing ? 'animate-pulse' : ''} />
             </button>
@@ -326,15 +484,15 @@ function App() {
               <AlertTriangle size={24} color="#f87171" />
               <div>
                 <strong style={{ color: '#fca5a5', display: 'block', fontSize: '0.95rem' }}>
-                  Supabase Connection Warning
+                  NeonDB Connection Warning
                 </strong>
                 <span style={{ fontSize: '0.85rem', color: '#fecaca' }}>
-                  {dbError} (Ensure your Supabase project is active and 'scans' storage bucket is created)
+                  {dbError} (Ensure DATABASE_URL and NEON_STORAGE_* are configured)
                 </span>
               </div>
             </div>
             <button onClick={() => setShowConfig(true)} className="btn btn-secondary" style={{ padding: '0.4rem 0.9rem', fontSize: '0.85rem' }}>
-              Check Supabase Settings
+              Check NeonDB Settings
             </button>
           </div>
         )}
@@ -428,9 +586,9 @@ function App() {
         {/* Database & Scan Stats */}
         <StatsOverview stats={stats} />
 
-        {/* Quick Upload from computer directly to Supabase */}
+        {/* Quick Upload from computer directly to NeonDB */}
         <div style={{ marginBottom: '2rem' }}>
-          <h2 style={{ marginBottom: '1rem', fontSize: '1.25rem' }}>Upload Photo Directly to Supabase</h2>
+          <h2 style={{ marginBottom: '1rem', fontSize: '1.25rem' }}>Upload Photo Directly to NeonDB</h2>
           <FileUploader onFileSelect={handleProcessDroppedFile} />
         </div>
 
@@ -498,6 +656,15 @@ function App() {
           onClose={() => setEditingDoc(null)}
         />
       )}
+      {/* Persistent Upload Failure / Re-upload Notification Banner */}
+      <UploadNotificationBanner
+        failedUploads={failedUploads}
+        successNotice={uploadSuccessNotice}
+        onRetry={handleRetryFailedUpload}
+        onRetryAll={handleRetryAllFailedUploads}
+        onDismiss={handleDismissFailedUpload}
+        onDismissSuccess={() => setUploadSuccessNotice(null)}
+      />
     </div>
   );
 }

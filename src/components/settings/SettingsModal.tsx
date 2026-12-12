@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { X, Check, Lock, Database, RefreshCw, Eye, EyeOff, Copy, FileCode } from 'lucide-react';
-import { getStoredConfig, saveConfig, testSupabaseConnection, DEFAULT_SUPABASE_SQL, normalizeSupabaseUrl, normalizeSupabaseKey } from '../../services/supabaseClient';
+import React, { useState } from 'react';
+import { X, Check, Lock, Database, RefreshCw, ShieldCheck } from 'lucide-react';
+import { getStoredConfig, saveConfig, testNeonConnection } from '../../services/neonApi';
 import { promptForPassword } from '../../services/securityService';
 import type { AppConfig } from '../../types/document';
 
@@ -9,65 +9,32 @@ interface SettingsModalProps {
 }
 
 export const SettingsModal = ({ onClose }: SettingsModalProps) => {
-  const [config, setConfig] = useState<AppConfig>({
-    geminiKey: '',
-    supabaseUrl: '',
-    supabaseAnonKey: '',
-    passcode: '1234'
-  });
-  const [showAnonKey, setShowAnonKey] = useState(false);
-  const [isTestingSupabase, setIsTestingSupabase] = useState(false);
-  const [supabaseTestResult, setSupabaseTestResult] = useState<{ success: boolean; message: string; tableReady?: boolean } | null>(null);
+  const [config, setConfig] = useState<AppConfig>(() => getStoredConfig());
+  const [isTestingNeon, setIsTestingNeon] = useState(false);
+  const [neonTestResult, setNeonTestResult] = useState<{ success: boolean; message: string; tableReady?: boolean } | null>(null);
   const [status, setStatus] = useState<{ type: 'idle' | 'success' | 'error'; msg: string }>({ type: 'idle', msg: '' });
-  const [copiedSql, setCopiedSql] = useState(false);
 
-  useEffect(() => {
-    setConfig(getStoredConfig());
-  }, []);
-
-  const handleTestSupabase = async () => {
-    setIsTestingSupabase(true);
-    setSupabaseTestResult(null);
-    const cleanUrl = normalizeSupabaseUrl(config.supabaseUrl || '');
-    const cleanKey = normalizeSupabaseKey(config.supabaseAnonKey || '');
-    setConfig(prev => ({ ...prev, supabaseUrl: cleanUrl, supabaseAnonKey: cleanKey }));
-
+  const handleTestNeon = async () => {
+    setIsTestingNeon(true);
+    setNeonTestResult(null);
     try {
-      const res = await testSupabaseConnection(cleanUrl, cleanKey);
-      setSupabaseTestResult(res);
+      const res = await testNeonConnection();
+      setNeonTestResult(res);
     } catch (e: any) {
-      setSupabaseTestResult({
+      setNeonTestResult({
         success: false,
-        message: e.message || 'Connection failed.'
+        message: e.message || 'Connection failed.',
       });
     } finally {
-      setIsTestingSupabase(false);
+      setIsTestingNeon(false);
     }
-  };
-
-  const handleResetToEnv = () => {
-    const envUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL || '');
-    const envKey = normalizeSupabaseKey(import.meta.env.VITE_SUPABASE_ANON_KEY || '');
-    setConfig(prev => ({
-      ...prev,
-      supabaseUrl: envUrl,
-      supabaseAnonKey: envKey
-    }));
-    setStatus({ type: 'success', msg: 'Loaded values from .env file successfully!' });
-    setTimeout(() => setStatus({ type: 'idle', msg: '' }), 2000);
-  };
-
-  const handleCopySql = () => {
-    navigator.clipboard.writeText(DEFAULT_SUPABASE_SQL);
-    setCopiedSql(true);
-    setTimeout(() => setCopiedSql(false), 2500);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
 
     // Ask for password before saving
-    const verified = await promptForPassword('save database settings');
+    const verified = await promptForPassword('save app settings');
     if (!verified) return;
 
     if (config.passcode && !/^\d{4}$/.test(config.passcode)) {
@@ -75,15 +42,8 @@ export const SettingsModal = ({ onClose }: SettingsModalProps) => {
       return;
     }
 
-    const cleanConfig: AppConfig = {
-      ...config,
-      supabaseUrl: normalizeSupabaseUrl(config.supabaseUrl || ''),
-      supabaseAnonKey: normalizeSupabaseKey(config.supabaseAnonKey || '')
-    };
-
-    saveConfig(cleanConfig);
-    setConfig(cleanConfig);
-    setStatus({ type: 'success', msg: 'Settings saved successfully! Ready to use.' });
+    saveConfig(config);
+    setStatus({ type: 'success', msg: 'Settings saved successfully!' });
     setTimeout(() => {
       onClose();
     }, 900);
@@ -97,13 +57,14 @@ export const SettingsModal = ({ onClose }: SettingsModalProps) => {
       padding: '1.5rem'
     }}>
       <div className="glass-panel" style={{
-        width: '100%', maxWidth: '640px', maxHeight: '90vh', overflowY: 'auto',
+        width: '100%', maxWidth: '580px', maxHeight: '90vh', overflowY: 'auto',
         padding: '2.25rem', borderRadius: '24px', background: '#0f172a',
         border: '1px solid rgba(255,255,255,0.15)',
         boxShadow: '0 25px 60px rgba(0,0,0,0.85)',
         position: 'relative'
       }}>
         <button
+          type="button"
           onClick={onClose}
           style={{
             position: 'absolute', top: '1.25rem', right: '1.25rem',
@@ -119,9 +80,9 @@ export const SettingsModal = ({ onClose }: SettingsModalProps) => {
             <Database size={24} color="var(--primary-color)" />
           </div>
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.4rem', color: '#fff' }}>Supabase Database Settings</h2>
+            <h2 style={{ margin: 0, fontSize: '1.4rem', color: '#fff' }}>NeonDB & Security Settings</h2>
             <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-              Connect directly to your Supabase Cloud Database & Storage
+              Server-side NeonDB PostgreSQL & Neon Object Storage
             </p>
           </div>
         </div>
@@ -141,7 +102,7 @@ export const SettingsModal = ({ onClose }: SettingsModalProps) => {
         )}
 
         <form onSubmit={handleSave}>
-          {/* Supabase Section */}
+          {/* NeonDB Server Status */}
           <div style={{
             background: 'rgba(255, 255, 255, 0.03)',
             borderRadius: '16px',
@@ -149,126 +110,42 @@ export const SettingsModal = ({ onClose }: SettingsModalProps) => {
             marginBottom: '1.5rem',
             border: '1px solid var(--border-color)'
           }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <h4 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1rem', color: '#f8fafc' }}>
-                <Database size={18} color="#6366f1" /> Supabase Credentials
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+              <ShieldCheck size={18} color="#34d399" />
+              <h4 style={{ margin: 0, fontSize: '1rem', color: '#f8fafc' }}>
+                NeonDB Cloud Connection (docscanManhar)
               </h4>
-              <button
-                type="button"
-                onClick={handleResetToEnv}
-                className="btn btn-secondary"
-                style={{ padding: '3px 10px', fontSize: '0.75rem' }}
-                title="Populate from .env file"
-              >
-                Reload from .env
-              </button>
             </div>
-
-            <div style={{ marginBottom: '1rem' }}>
-              <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                Project URL:
-              </label>
-              <input
-                type="text"
-                className="input-field"
-                value={config.supabaseUrl || ''}
-                onChange={e => setConfig({ ...config, supabaseUrl: e.target.value })}
-                onBlur={e => setConfig({ ...config, supabaseUrl: normalizeSupabaseUrl(e.target.value) })}
-                placeholder="https://xyzcompany.supabase.co"
-                style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '8px', fontSize: '0.9rem' }}
-              />
-              <span style={{ display: 'block', marginTop: '0.3rem', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                Format: <code>https://&lt;project-ref&gt;.supabase.co</code> (do not append <code>/rest/v1</code>)
-              </span>
-            </div>
-
-            <div style={{ marginBottom: '1rem' }}>
-              <label style={{ display: 'block', fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                Anon Public Key:
-              </label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  type={showAnonKey ? 'text' : 'password'}
-                  className="input-field"
-                  value={config.supabaseAnonKey || ''}
-                  onChange={e => setConfig({ ...config, supabaseAnonKey: e.target.value })}
-                  onBlur={e => setConfig({ ...config, supabaseAnonKey: normalizeSupabaseKey(e.target.value) })}
-                  placeholder="eyJhbGciOi..."
-                  style={{ width: '100%', padding: '0.65rem 2.5rem 0.65rem 0.85rem', borderRadius: '8px', fontSize: '0.9rem' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowAnonKey(!showAnonKey)}
-                  style={{
-                    position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)',
-                    background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer'
-                  }}
-                >
-                  {showAnonKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-              <span style={{ display: 'block', marginTop: '0.35rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                📍 Find in: Supabase Dashboard → <strong>Project Settings → API → Project API keys → anon (public)</strong>
-              </span>
-            </div>
-
-            {/* Test Connection Button & Result */}
-            <div style={{ marginTop: '1rem', paddingTop: '0.75rem', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-              <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
-                <button
-                  type="button"
-                  onClick={handleTestSupabase}
-                  disabled={isTestingSupabase || !config.supabaseUrl || !config.supabaseAnonKey}
-                  className="btn btn-secondary"
-                  style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}
-                >
-                  <RefreshCw size={14} className={isTestingSupabase ? 'animate-pulse' : ''} />
-                  {isTestingSupabase ? 'Testing Connection...' : 'Test Connection'}
-                </button>
-              </div>
-
-              {supabaseTestResult && (
-                <div style={{
-                  padding: '0.75rem 1rem',
-                  borderRadius: '10px',
-                  marginTop: '0.5rem',
-                  background: supabaseTestResult.success ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-                  border: `1px solid ${supabaseTestResult.success ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`,
-                  color: supabaseTestResult.success ? '#34d399' : '#f87171',
-                  fontSize: '0.85rem',
-                  lineHeight: '1.4'
-                }}>
-                  {supabaseTestResult.message}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* SQL Setup Helper */}
-          <div style={{
-            background: 'rgba(99, 102, 241, 0.08)',
-            border: '1px solid rgba(99, 102, 241, 0.25)',
-            borderRadius: '16px',
-            padding: '1.1rem 1.25rem',
-            marginBottom: '1.5rem'
-          }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600, color: '#f8fafc', fontSize: '0.92rem' }}>
-                <FileCode size={16} color="#818cf8" /> Supabase SQL Setup Script
-              </div>
-              <button
-                type="button"
-                onClick={handleCopySql}
-                className="btn btn-secondary"
-                style={{ padding: '0.35rem 0.75rem', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-              >
-                {copiedSql ? <Check size={14} color="#34d399" /> : <Copy size={14} />}
-                {copiedSql ? 'Copied SQL!' : 'Copy SQL Script'}
-              </button>
-            </div>
-            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: '1.4' }}>
-              Paste and run this SQL script in your <strong>Supabase SQL Editor</strong>. This sets up the <code>inventory_scans</code> table and the <code>scans</code> storage bucket with proper RLS policies.
+            <p style={{ margin: '0 0 1rem 0', fontSize: '0.83rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              Database and Object Storage credentials are kept securely on the server via environment variables
+              (<code>DATABASE_URL</code> and <code>NEON_STORAGE_*</code>) and are never exposed in the browser.
             </p>
+
+            <button
+              type="button"
+              onClick={handleTestNeon}
+              disabled={isTestingNeon}
+              className="btn btn-secondary"
+              style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}
+            >
+              <RefreshCw size={14} className={isTestingNeon ? 'animate-pulse' : ''} />
+              {isTestingNeon ? 'Testing NeonDB Connection...' : 'Test NeonDB & Storage Connection'}
+            </button>
+
+            {neonTestResult && (
+              <div style={{
+                padding: '0.75rem 1rem',
+                borderRadius: '10px',
+                marginTop: '0.85rem',
+                background: neonTestResult.success ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                border: `1px solid ${neonTestResult.success ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`,
+                color: neonTestResult.success ? '#34d399' : '#f87171',
+                fontSize: '0.85rem',
+                lineHeight: '1.4'
+              }}>
+                {neonTestResult.message}
+              </div>
+            )}
           </div>
 
           {/* Passcode Security */}
@@ -298,7 +175,7 @@ export const SettingsModal = ({ onClose }: SettingsModalProps) => {
                 style={{ width: '120px', padding: '0.65rem 0.85rem', borderRadius: '8px', fontSize: '1.1rem', letterSpacing: '4px', textAlign: 'center' }}
               />
               <span style={{ display: 'block', marginTop: '0.4rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                Default is 1234. Used to unlock the camera on startup.
+                Default is 1234. Used to unlock the app on startup.
               </span>
             </div>
           </div>

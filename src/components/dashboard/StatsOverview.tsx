@@ -15,7 +15,7 @@ export const StatsOverview = ({ stats }: StatsOverviewProps) => {
           <Camera color="var(--primary-color)" size={24} />
         </div>
         <div>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: '0 0 0.25rem 0' }}>Total Supabase Scans</p>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: '0 0 0.25rem 0' }}>Total NeonDB Scans</p>
           <h3 style={{ fontSize: '1.6rem', margin: 0, fontWeight: 700 }}>{stats.totalScans}</h3>
         </div>
       </div>
@@ -26,7 +26,7 @@ export const StatsOverview = ({ stats }: StatsOverviewProps) => {
           <Cloud color="var(--success-color)" size={24} />
         </div>
         <div>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: '0 0 0.25rem 0' }}>Supabase Storage</p>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: '0 0 0.25rem 0' }}>Neon Object Storage</p>
           <h3 style={{ fontSize: '1.2rem', margin: 0, fontWeight: 700, color: 'var(--success-color)' }}>
             'scans' Bucket Active
           </h3>
@@ -41,7 +41,7 @@ export const StatsOverview = ({ stats }: StatsOverviewProps) => {
         <div>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: '0 0 0.25rem 0' }}>Database Engine</p>
           <h3 style={{ fontSize: '1.2rem', margin: 0, fontWeight: 700, color: '#60a5fa' }}>
-            Supabase PostgreSQL
+            NeonDB PostgreSQL
           </h3>
         </div>
       </div>

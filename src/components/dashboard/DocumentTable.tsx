@@ -28,9 +28,9 @@ export const DocumentTable = ({ documents, onView, onEdit, onDelete }: DocumentT
         gap: '1rem'
       }}>
         <div>
-          <h3 style={{ margin: '0 0 0.25rem 0', fontSize: '1.2rem' }}>Supabase Cloud Database Scans</h3>
+          <h3 style={{ margin: '0 0 0.25rem 0', fontSize: '1.2rem' }}>NeonDB Cloud Database Scans</h3>
           <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-            All scans saved in Supabase database & storage ({documents.length})
+            All scans saved in NeonDB & Neon Object Storage ({documents.length})
           </p>
         </div>
         <div style={{ position: 'relative', width: '260px' }}>
@@ -62,9 +62,9 @@ export const DocumentTable = ({ documents, onView, onEdit, onDelete }: DocumentT
               <tr>
                 <td colSpan={5} style={{ padding: '3.5rem', textAlign: 'center', color: 'var(--text-muted)' }}>
                   <ImageIcon size={40} style={{ opacity: 0.3, marginBottom: '0.75rem', display: 'block', margin: '0 auto' }} />
-                  <p style={{ margin: 0, fontSize: '0.95rem' }}>No scans in Supabase yet.</p>
+                  <p style={{ margin: 0, fontSize: '0.95rem' }}>No scans in NeonDB yet.</p>
                   <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    Start the camera to take automatic or manual snapshots and save directly to Supabase!
+                    Start the camera to take automatic or manual snapshots and save directly to NeonDB!
                   </span>
                 </td>
               </tr>
@@ -92,6 +92,8 @@ export const DocumentTable = ({ documents, onView, onEdit, onDelete }: DocumentT
                         <img
                           src={doc.image_url}
                           alt={doc.title}
+                          loading="lazy"
+                          decoding="async"
                           onError={(e) => {
                             (e.target as HTMLElement).style.display = 'none';
                           }}
@@ -134,7 +136,7 @@ export const DocumentTable = ({ documents, onView, onEdit, onDelete }: DocumentT
                       fontSize: '0.8rem',
                       fontWeight: 600
                     }}>
-                      <Cloud size={14} /> Supabase Cloud DB
+                      <Cloud size={14} /> NeonDB Cloud DB
                     </span>
                   </td>
 
@@ -175,11 +177,11 @@ export const DocumentTable = ({ documents, onView, onEdit, onDelete }: DocumentT
                       </button>
                       <button
                         onClick={() => {
-                          if (window.confirm(`Are you sure you want to delete "${doc.title}" from Supabase?`)) {
+                          if (window.confirm(`Are you sure you want to delete "${doc.title}" from NeonDB?`)) {
                             onDelete(doc.id, doc.image_url);
                           }
                         }}
-                        title="Delete from Supabase"
+                        title="Delete from NeonDB"
                         style={{
                           background: 'rgba(239, 68, 68, 0.15)',
                           border: 'none',

@@ -94,7 +94,7 @@ export const EnhancedDocumentGallery = ({
       const extension = doc.image_url.split('.').pop()?.split('?')[0] || 'jpg';
       const fileName = `${doc.title.replace(/[^a-z0-9]/gi, '_')}.${extension}`;
       await downloadSingleImage(doc.image_url, fileName);
-    } catch (error) {
+    } catch {
       alert('Failed to download image');
     }
   };
@@ -112,7 +112,7 @@ export const EnhancedDocumentGallery = ({
       );
       setSelectedIds(new Set());
       alert(`Successfully downloaded ${selectedDocs.length} photos!`);
-    } catch (error) {
+    } catch {
       alert('Failed to download photos');
     } finally {
       setIsDownloading(false);
@@ -130,7 +130,7 @@ export const EnhancedDocumentGallery = ({
         (current, total) => setDownloadProgress({ current, total })
       );
       alert(`Successfully downloaded ${docs.length} photos from ${monthLabel}!`);
-    } catch (error) {
+    } catch {
       alert('Failed to download monthly photos');
     } finally {
       setIsDownloading(false);
@@ -262,6 +262,8 @@ export const EnhancedDocumentGallery = ({
             <img
               src={doc.image_url}
               alt={doc.title}
+              loading="lazy"
+              decoding="async"
               style={{ width: '100%', height: '100%', objectFit: 'cover' }}
             />
           ) : (

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, AlertCircle } from 'lucide-react';
-import { getStoredConfig } from '../../services/supabaseClient';
+import { getStoredConfig } from '../../services/neonApi';
 
 interface LockScreenProps {
   onUnlock: () => void;

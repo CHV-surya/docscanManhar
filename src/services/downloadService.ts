@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { DocumentRecord } from '../types/document';
 
 /**
@@ -36,33 +35,39 @@ export const downloadImagesAsZip = async (
     throw new Error('No documents to download');
   }
 
+  // Lazy-load JSZip only when user initiates a ZIP download (keeps initial bundle smaller)
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const total = documents.length;
+  let completed = 0;
 
-  for (let i = 0; i < documents.length; i++) {
-    const doc = documents[i];
-    
-    if (onProgress) {
-      onProgress(i + 1, total);
-    }
+  // Fetch images in parallel batches of 4 for faster bulk ZIP downloads
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < documents.length; i += BATCH_SIZE) {
+    const batch = documents.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (doc) => {
+        if (doc.image_url && !doc.image_url.startsWith('blob:')) {
+          try {
+            const response = await fetch(doc.image_url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const blob = await response.blob();
 
-    if (!doc.image_url || doc.image_url.startsWith('blob:')) {
-      continue;
-    }
+            const extension = doc.image_url.split('.').pop()?.split('?')[0] || 'jpg';
+            const cleanTitle = doc.title.replace(/[^a-z0-9]/gi, '_').substring(0, 50);
+            const fileName = `${cleanTitle}_${doc.id.substring(0, 8)}.${extension}`;
 
-    try {
-      const response = await fetch(doc.image_url);
-      const blob = await response.blob();
-      
-      // Create a clean filename
-      const extension = doc.image_url.split('.').pop()?.split('?')[0] || 'jpg';
-      const cleanTitle = doc.title.replace(/[^a-z0-9]/gi, '_').substring(0, 50);
-      const fileName = `${cleanTitle}_${doc.id.substring(0, 8)}.${extension}`;
-      
-      zip.file(fileName, blob);
-    } catch (error) {
-      console.error(`Failed to add ${doc.title} to ZIP:`, error);
-    }
+            zip.file(fileName, blob);
+          } catch (error) {
+            console.error(`Failed to add ${doc.title} to ZIP:`, error);
+          }
+        }
+        completed += 1;
+        if (onProgress) {
+          onProgress(completed, total);
+        }
+      })
+    );
   }
 
   // Generate ZIP file

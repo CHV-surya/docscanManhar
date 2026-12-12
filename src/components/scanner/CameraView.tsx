@@ -11,7 +11,13 @@ interface CameraViewProps {
   savedNames?: string[];
   folders?: string[];
   onSaveNewName?: (name: string) => void;
-  onCapture: (file: File, title: string, mode: ScannerMode, folder?: string) => Promise<boolean | void>;
+  onCapture: (
+    file: File,
+    title: string,
+    mode: ScannerMode,
+    folder?: string,
+    options?: { queueOnFailure?: boolean }
+  ) => Promise<boolean | void>;
   onCancel: () => void;
   isSaving?: boolean;
 }
@@ -32,7 +38,9 @@ export const CameraView: React.FC<CameraViewProps> = ({
   isSaving = false
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [stream, setStream] = useState<MediaStream | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const toastTimeoutRef = useRef<number | null>(null);
+  const isCapturingRef = useRef(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
   const [flashSupported, setFlashSupported] = useState(false);
   const [flashOn, setFlashOn] = useState(false);
@@ -82,6 +90,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
   const [manualTitleInput, setManualTitleInput] = useState('');
   const [autoApplyForFuture, setAutoApplyForFuture] = useState(false);
   const [manualSaving, setManualSaving] = useState(false);
+  const [manualSaveError, setManualSaveError] = useState<string | null>(null);
 
   // Camera permissions error
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -89,8 +98,9 @@ export const CameraView: React.FC<CameraViewProps> = ({
   // Initialize camera stream
   const initCamera = useCallback(async () => {
     setCameraError(null);
-    if (stream) {
-      stream.getTracks().forEach(t => t.stop());
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
     }
     try {
       const newStream = await navigator.mediaDevices.getUserMedia({
@@ -101,7 +111,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
         },
         audio: false
       });
-      setStream(newStream);
+      streamRef.current = newStream;
       if (videoRef.current) {
         videoRef.current.srcObject = newStream;
       }
@@ -115,13 +125,17 @@ export const CameraView: React.FC<CameraViewProps> = ({
       console.error("Camera error:", err);
       setCameraError(err.message || "Unable to access camera. Please check browser permissions.");
     }
-  }, [facingMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [facingMode]);
 
   useEffect(() => {
     initCamera();
     return () => {
-      if (stream) {
-        stream.getTracks().forEach(t => t.stop());
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(t => t.stop());
+        streamRef.current = null;
+      }
+      if (toastTimeoutRef.current !== null) {
+        window.clearTimeout(toastTimeoutRef.current);
       }
     };
   }, [initCamera]);
@@ -156,12 +170,16 @@ export const CameraView: React.FC<CameraViewProps> = ({
     setTimeout(() => setShowFlash(false), 200);
   };
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string, durationMs: number = 2500) => {
+    if (toastTimeoutRef.current !== null) {
+      window.clearTimeout(toastTimeoutRef.current);
+    }
     setStatusToast(msg);
-    setTimeout(() => {
+    toastTimeoutRef.current = window.setTimeout(() => {
       setStatusToast(null);
-    }, 2500);
-  };
+      toastTimeoutRef.current = null;
+    }, durationMs);
+  }, []);
 
   // Capture current video frame to File
   const captureFrame = useCallback((): Promise<File | null> => {
@@ -188,72 +206,167 @@ export const CameraView: React.FC<CameraViewProps> = ({
         } else {
           resolve(null);
         }
-      }, 'image/jpeg', 0.92);
+      }, 'image/jpeg', 0.85);
     });
   }, []);
 
   // Handle triggered snapshot
   const triggerSnapshot = useCallback(async () => {
-    const file = await captureFrame();
-    if (!file) return;
+    if (isSaving || manualSaving || pendingCapture !== null || isCapturingRef.current) {
+      return;
+    }
 
-    triggerFlashVisual();
-    playShutterSound();
-
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const previewUrl = URL.createObjectURL(file);
-
-    // Update thumbnail reel
-    setRecentThumbnails(prev => [previewUrl, ...prev.slice(0, 4)]);
-
-    if (mode === 'auto') {
-      // Automatic Mode: Save directly to database with MANHAR folder
-      const title = `Auto Scan #${sessionCount} (${timeStr})`;
-      setSessionCount(c => c + 1);
-      console.log('Auto mode capture - Folder:', selectedFolder, '| Expected: MANHAR');
-      showToast(`⚡ ${title} saving to MANHAR folder...`);
-      const success = await onCapture(file, title, 'auto', selectedFolder || 'MANHAR');
-      if (success !== false) {
-        showToast(`✓ ${title} saved to MANHAR folder!`);
+    isCapturingRef.current = true;
+    try {
+      const file = await captureFrame();
+      if (!file) {
+        showToast('⚠️ Camera frame not ready — please try again.', 3000);
+        return;
       }
-    } else {
-      // Manual Mode:
-      // If user selected an existing name from dropdown, NO NEED TO ASK! Save directly!
-      if (activeContinuousName) {
-        const nextCount = continuousCount;
-        setContinuousCount(c => c + 1);
-        const title = `${activeContinuousName} (${nextCount})`;
-        setSessionCount(c => c + 1);
-        showToast(`⚡ "${title}" saving directly...`);
-        const success = await onCapture(file, title, 'manual', selectedFolder || undefined);
+
+      triggerFlashVisual();
+      playShutterSound();
+
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const previewUrl = URL.createObjectURL(file);
+
+      if (mode === 'auto') {
+        // Automatic Mode: Save directly to database with MANHAR folder
+        const title = `Auto Scan #${sessionCount} (${timeStr})`;
+        console.log('Auto mode capture - Folder:', selectedFolder, '| Expected: MANHAR');
+        showToast(`⚡ ${title} uploading to MANHAR folder...`, 10000);
+        const success = await onCapture(file, title, 'auto', selectedFolder || 'MANHAR');
         if (success !== false) {
-          showToast(`✓ "${title}" saved to database!`);
+          setSessionCount(c => c + 1);
+          setRecentThumbnails(prev => [previewUrl, ...prev.slice(0, 4)]);
+          showToast(`✓ ${title} saved to MANHAR folder!`);
+        } else {
+          URL.revokeObjectURL(previewUrl);
+          showToast(`❌ Upload failed for ${title} — click "Re-upload" in the notification.`, 5000);
         }
       } else {
-        // If NOT selected from dropdown, ASK NAME EVERY TIME!
-        const defaultTitle = `Doc Scan #${sessionCount}`;
-        setSelectedDropdownName('');
-        setManualTitleInput('');
-        setAutoApplyForFuture(false);
-        setPendingCapture({
-          file,
-          previewUrl,
-          defaultTitle
-        });
+        // Manual Mode:
+        // If user selected an existing name from dropdown, NO NEED TO ASK! Save directly!
+        if (activeContinuousName) {
+          const nextCount = continuousCount;
+          const title = `${activeContinuousName} (${nextCount})`;
+          showToast(`⚡ "${title}" uploading...`, 10000);
+          const success = await onCapture(file, title, 'manual', selectedFolder || undefined);
+          if (success !== false) {
+            setContinuousCount(c => c + 1);
+            setSessionCount(c => c + 1);
+            setRecentThumbnails(prev => [previewUrl, ...prev.slice(0, 4)]);
+            showToast(`✓ "${title}" saved to database!`);
+          } else {
+            URL.revokeObjectURL(previewUrl);
+            showToast(`❌ Upload failed for "${title}" — click "Re-upload" in the notification.`, 5000);
+          }
+        } else {
+          // If NOT selected from dropdown, ASK NAME EVERY TIME!
+          const defaultTitle = `Doc Scan #${sessionCount}`;
+          setSelectedDropdownName('');
+          setManualTitleInput('');
+          setAutoApplyForFuture(false);
+          setManualSaveError(null);
+          setPendingCapture({
+            file,
+            previewUrl,
+            defaultTitle
+          });
+        }
       }
+    } finally {
+      isCapturingRef.current = false;
     }
-  }, [activeContinuousName, captureFrame, continuousCount, mode, onCapture, playShutterSound, sessionCount]);
+  }, [
+    activeContinuousName,
+    captureFrame,
+    continuousCount,
+    isSaving,
+    manualSaving,
+    mode,
+    onCapture,
+    pendingCapture,
+    playShutterSound,
+    selectedFolder,
+    sessionCount,
+    showToast
+  ]);
+
+  // Handle saving from manual naming popup
+  const handleConfirmManualSave = useCallback(async (lockNameForUpcoming: boolean = autoApplyForFuture) => {
+    if (!pendingCapture || manualSaving) return;
+    setManualSaving(true);
+    setManualSaveError(null);
+    const finalTitle = manualTitleInput.trim() || pendingCapture.defaultTitle;
+
+    try {
+      const success = await onCapture(
+        pendingCapture.file,
+        finalTitle,
+        'manual',
+        selectedFolder || undefined,
+        { queueOnFailure: false }
+      );
+      if (success !== false) {
+        // Only save name, increment counter, add thumbnail, and close popup AFTER confirmed save
+        if (onSaveNewName) {
+          onSaveNewName(finalTitle);
+        }
+        setSessionCount(c => c + 1);
+        setRecentThumbnails(prev => [pendingCapture.previewUrl, ...prev.slice(0, 4)]);
+
+        // If user selected to lock this name from dropdown / checkbox, future scans will auto-save without asking
+        if (lockNameForUpcoming) {
+          setActiveContinuousName(finalTitle);
+          setContinuousCount(2);
+          showToast(`✓ "${finalTitle}" saved. Future scans will auto-save with this name!`);
+        } else {
+          showToast(`✓ "${finalTitle}" saved to database!`);
+        }
+
+        setPendingCapture(null);
+        setManualSaveError(null);
+      } else {
+        // Keep popup open so the user does NOT lose the captured photo and can retry
+        setManualSaveError('Upload failed — photo was NOT saved to NeonDB. Check your connection and click Retry Save.');
+        showToast('❌ Upload failed — photo was NOT saved.', 4500);
+      }
+    } finally {
+      setManualSaving(false);
+    }
+  }, [
+    autoApplyForFuture,
+    manualSaving,
+    manualTitleInput,
+    onCapture,
+    onSaveNewName,
+    pendingCapture,
+    selectedFolder,
+    showToast
+  ]);
+
+  // Handle discarding from manual naming popup
+  const handleDiscardManualCapture = useCallback(() => {
+    if (manualSaving) return;
+    if (pendingCapture) {
+      URL.revokeObjectURL(pendingCapture.previewUrl);
+    }
+    setPendingCapture(null);
+    setManualSaveError(null);
+    showToast(`Snapshot discarded`);
+  }, [manualSaving, pendingCapture, showToast]);
 
   // Keyboard shortcut listener: SPACE and ENTER trigger capture immediately!
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // If popup modal is open
       if (pendingCapture !== null) {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !manualSaving) {
           e.preventDefault();
           handleConfirmManualSave(autoApplyForFuture);
-        } else if (e.key === 'Escape') {
+        } else if (e.key === 'Escape' && !manualSaving) {
           e.preventDefault();
           handleDiscardManualCapture();
         }
@@ -269,8 +382,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
         return;
       }
 
-      // Trigger capture on SPACE or ENTER key
-      if (e.code === 'Space' || e.key === ' ' || e.code === 'Enter' || e.key === 'Enter') {
+      // Trigger capture on SPACE or ENTER key (only when not currently saving)
+      if (!isSaving && !manualSaving && (e.code === 'Space' || e.key === ' ' || e.code === 'Enter' || e.key === 'Enter')) {
         e.preventDefault();
         triggerSnapshot();
       }
@@ -278,7 +391,15 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pendingCapture, triggerSnapshot, autoApplyForFuture]);
+  }, [
+    autoApplyForFuture,
+    handleConfirmManualSave,
+    handleDiscardManualCapture,
+    isSaving,
+    manualSaving,
+    pendingCapture,
+    triggerSnapshot
+  ]);
 
   // Handle dropdown selection in popup
   const handleDropdownSelect = (name: string) => {
@@ -290,47 +411,6 @@ export const CameraView: React.FC<CameraViewProps> = ({
     }
   };
 
-  // Handle saving from manual naming popup
-  const handleConfirmManualSave = async (lockNameForUpcoming: boolean = autoApplyForFuture) => {
-    if (!pendingCapture) return;
-    setManualSaving(true);
-    const finalTitle = manualTitleInput.trim() || pendingCapture.defaultTitle;
-
-    try {
-      // Save name into persistent list
-      if (onSaveNewName) {
-        onSaveNewName(finalTitle);
-      }
-
-      const success = await onCapture(pendingCapture.file, finalTitle, 'manual', selectedFolder || undefined);
-      if (success !== false) {
-        setSessionCount(c => c + 1);
-
-        // If user selected to lock this name from dropdown / checkbox, future scans will auto-save without asking
-        if (lockNameForUpcoming) {
-          setActiveContinuousName(finalTitle);
-          setContinuousCount(2);
-          showToast(`✓ "${finalTitle}" saved. Future scans will auto-save with this name!`);
-        } else {
-          showToast(`✓ "${finalTitle}" saved to database!`);
-        }
-      }
-    } finally {
-      URL.revokeObjectURL(pendingCapture.previewUrl);
-      setPendingCapture(null);
-      setManualSaving(false);
-    }
-  };
-
-  // Handle discarding from manual naming popup
-  const handleDiscardManualCapture = () => {
-    if (pendingCapture) {
-      URL.revokeObjectURL(pendingCapture.previewUrl);
-    }
-    setPendingCapture(null);
-    showToast(`Snapshot discarded`);
-  };
-
   // Reset active continuous name so it starts asking popup again
   const handleResetContinuousName = () => {
     setActiveContinuousName(null);
@@ -339,8 +419,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
   };
 
   const toggleFlash = async () => {
-    if (!stream) return;
-    const track = stream.getVideoTracks()[0];
+    if (!streamRef.current) return;
+    const track = streamRef.current.getVideoTracks()[0];
     try {
       await (track as any).applyConstraints({
         advanced: [{ torch: !flashOn }]
@@ -697,7 +777,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
 
             <button
               onClick={onCancel}
-              title="Close Scanner"
+              disabled={isSaving || manualSaving}
+              title={isSaving || manualSaving ? 'Wait for upload to finish...' : 'Close Scanner'}
               style={{
                 background: 'rgba(239, 68, 68, 0.75)',
                 backdropFilter: 'blur(8px)',
@@ -706,7 +787,8 @@ export const CameraView: React.FC<CameraViewProps> = ({
                 width: '38px',
                 height: '38px',
                 color: 'white',
-                cursor: 'pointer',
+                cursor: isSaving || manualSaving ? 'not-allowed' : 'pointer',
+                opacity: isSaving || manualSaving ? 0.5 : 1,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center'
@@ -833,14 +915,17 @@ export const CameraView: React.FC<CameraViewProps> = ({
         <div style={{ minWidth: '160px', display: 'flex', justifyContent: 'flex-end' }}>
           <button
             onClick={onCancel}
+            disabled={isSaving || manualSaving}
             className="btn btn-secondary"
             style={{
               padding: '0.45rem 1rem',
               fontSize: '0.85rem',
-              borderRadius: '10px'
+              borderRadius: '10px',
+              opacity: isSaving || manualSaving ? 0.6 : 1,
+              cursor: isSaving || manualSaving ? 'not-allowed' : 'pointer'
             }}
           >
-            Done & View Scans
+            {isSaving || manualSaving ? 'Uploading...' : 'Done & View Scans'}
           </button>
         </div>
       </div>
@@ -946,7 +1031,9 @@ export const CameraView: React.FC<CameraViewProps> = ({
                 autoFocus
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
-                    handleConfirmManualSave();
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleConfirmManualSave(autoApplyForFuture);
                   }
                 }}
                 style={{
@@ -987,6 +1074,22 @@ export const CameraView: React.FC<CameraViewProps> = ({
               </label>
             </div>
 
+            {/* Inline upload error banner if save failed */}
+            {manualSaveError && (
+              <div style={{
+                background: 'rgba(239, 68, 68, 0.18)',
+                border: '1px solid rgba(239, 68, 68, 0.45)',
+                color: '#fca5a5',
+                borderRadius: '10px',
+                padding: '0.7rem 0.9rem',
+                marginBottom: '1rem',
+                fontSize: '0.84rem',
+                lineHeight: 1.4
+              }}>
+                {manualSaveError}
+              </div>
+            )}
+
             {/* Actions: Save / Discard */}
             <div style={{ display: 'flex', gap: '0.75rem' }}>
               <button
@@ -1010,15 +1113,17 @@ export const CameraView: React.FC<CameraViewProps> = ({
                   flex: 2,
                   justifyContent: 'center',
                   padding: '0.65rem',
-                  background: 'linear-gradient(135deg, #10b981, #059669)',
+                  background: manualSaveError
+                    ? 'linear-gradient(135deg, #f59e0b, #d97706)'
+                    : 'linear-gradient(135deg, #10b981, #059669)',
                   fontSize: '0.9rem'
                 }}
               >
                 {manualSaving ? (
-                  <span>Saving...</span>
+                  <span>Uploading...</span>
                 ) : (
                   <>
-                    <Check size={18} /> {autoApplyForFuture ? 'Save & Lock Name' : 'Save Document'}
+                    <Check size={18} /> {manualSaveError ? 'Retry Save' : (autoApplyForFuture ? 'Save & Lock Name' : 'Save Document')}
                   </>
                 )}
               </button>

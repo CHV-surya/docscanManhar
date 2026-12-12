@@ -1,6 +1,8 @@
 import React, { useCallback, useState } from 'react';
 import { UploadCloud } from 'lucide-react';
 
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
+
 interface FileUploaderProps {
   onFileSelect: (file: File) => void;
 }
@@ -18,13 +20,26 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ onFileSelect }) => {
     setIsDragging(false);
   }, []);
 
+  const handleValidatedFile = useCallback((file: File) => {
+    if (file.size === 0) {
+      alert('The selected file is empty (0 bytes). Please choose another photo.');
+      return;
+    }
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      alert(`File is too large (${sizeMb} MB). Maximum supported size is 10 MB.`);
+      return;
+    }
+    onFileSelect(file);
+  }, [onFileSelect]);
+
   const onDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onFileSelect(e.dataTransfer.files[0]);
+      handleValidatedFile(e.dataTransfer.files[0]);
     }
-  }, [onFileSelect]);
+  }, [handleValidatedFile]);
 
   return (
     <div 
@@ -49,10 +64,13 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ onFileSelect }) => {
         type="file" 
         accept="image/*,.pdf" 
         style={{ display: 'none' }}
+        onClick={(e) => e.stopPropagation()}
         onChange={(e) => {
-          if(e.target.files && e.target.files.length > 0) {
-            onFileSelect(e.target.files[0]);
+          if (e.target.files && e.target.files.length > 0) {
+            handleValidatedFile(e.target.files[0]);
           }
+          // Reset input so re-selecting the same file always triggers onChange
+          e.target.value = '';
         }}
       />
       <UploadCloud size={48} color={isDragging ? 'var(--primary-color)' : 'var(--text-muted)'} style={{ margin: '0 auto 1rem' }} />
@@ -60,7 +78,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ onFileSelect }) => {
       <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: '1.5rem' }}>
         Supports PNG, JPG, WEBP up to 10MB
       </p>
-      <button className="btn btn-secondary">
+      <button type="button" className="btn btn-secondary">
         Browse Files
       </button>
     </div>

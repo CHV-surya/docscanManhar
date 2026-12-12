@@ -1,10 +1,10 @@
 import type { DocumentRecord } from '../types/document';
 import {
-  saveDocumentToSupabase,
-  fetchDocumentsFromSupabase,
-  deleteDocumentFromSupabase,
-  updateDocumentInSupabase
-} from './supabaseClient';
+  saveDocumentToNeon,
+  fetchDocumentsFromNeon,
+  deleteDocumentFromNeon,
+  updateDocumentInNeon
+} from './neonApi';
 
 const SAVED_NAMES_KEY = 'docuscan_saved_document_names';
 
@@ -51,39 +51,39 @@ export const addSavedDocumentName = (name: string): string[] => {
 };
 
 /**
- * Saves document record directly to Supabase Database.
+ * Saves document record directly to NeonDB.
  * No localStorage is used for photo or document data.
  */
 export const saveDocument = async (doc: DocumentRecord): Promise<DocumentRecord> => {
   if (doc.title) {
     addSavedDocumentName(doc.title);
   }
-  return await saveDocumentToSupabase(doc);
+  return await saveDocumentToNeon(doc);
 };
 
 /**
- * Updates document record directly in Supabase Database.
+ * Updates document record directly in NeonDB.
  */
 export const updateDocument = async (doc: DocumentRecord): Promise<boolean> => {
   if (doc.title) {
     addSavedDocumentName(doc.title);
   }
-  return await updateDocumentInSupabase(doc);
+  return await updateDocumentInNeon(doc);
 };
 
 /**
- * Deletes document record directly from Supabase Database and removes image from storage.
+ * Deletes document record directly from NeonDB and removes image from Neon Object Storage.
  */
 export const deleteDocument = async (id: string, imageUrl?: string): Promise<boolean> => {
-  return await deleteDocumentFromSupabase(id, imageUrl);
+  return await deleteDocumentFromNeon(id, imageUrl);
 };
 
 /**
- * Loads all document records directly from Supabase Database.
+ * Loads all document records directly from NeonDB.
  */
 export const loadAllDocuments = async (): Promise<DocumentRecord[]> => {
-  const docs = await fetchDocumentsFromSupabase();
-  
+  const docs = await fetchDocumentsFromNeon();
+
   // Collect unique titles into dropdown list
   docs.forEach(d => {
     if (d.title && !d.title.startsWith('Auto Scan #') && !d.title.startsWith('Doc Scan #')) {
