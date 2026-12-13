@@ -62,11 +62,19 @@ const fetchWithRetry = async (
 
 const parseErrorMessage = async (res: Response, fallback: string): Promise<string> => {
   try {
-    const data = await res.json();
-    if (data?.error) return String(data.error);
-    if (data?.message) return String(data.message);
+    const text = await res.text();
+    if (text) {
+      try {
+        const data = JSON.parse(text);
+        if (data?.error) return String(data.error);
+        if (data?.message) return String(data.message);
+      } catch {
+        const trimmed = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (trimmed) return `${fallback} (HTTP ${res.status}: ${trimmed.slice(0, 140)})`;
+      }
+    }
   } catch {
-    // ignore json parse error
+    // ignore read error
   }
   return `${fallback} (HTTP ${res.status})`;
 };

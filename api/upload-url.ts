@@ -8,7 +8,7 @@ import {
   sendJson,
   type ApiRequest,
   type ApiResponse
-} from './_lib/neon';
+} from './_lib/neon.js';
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',

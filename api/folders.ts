@@ -5,7 +5,7 @@ import {
   sendJson,
   type ApiRequest,
   type ApiResponse
-} from './_lib/neon';
+} from './_lib/neon.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   try {
